@@ -15,12 +15,6 @@ from bs4 import BeautifulSoup
 
 KST = timezone(timedelta(hours=9))
 
-# Gemini 2.5는 신규 API 키에서 404 — latest alias / 3.5 계열 사용
-GEMINI_MODELS = [
-    ("v1beta", "gemini-flash-latest"),
-    ("v1beta", "gemini-flash-lite-latest"),
-    ("v1beta", "gemini-3.5-flash"),
-]
 GROQ_MODELS = [
     "qwen/qwen3.6-27b",
     "openai/gpt-oss-20b",
@@ -64,10 +58,6 @@ def _groq_extract_text(data):
     return ""
 
 
-def _gemini_credits_depleted(resp):
-    return "prepayment credits" in _ai_error_detail(resp).lower()
-
-
 def _ai_error_detail(resp):
     try:
         data = resp.json()
@@ -88,29 +78,6 @@ def _parse_ai_json(text):
         if match:
             return json.loads(match.group())
         raise
-
-
-def call_gemini(prompt, gemini_key, timeout=60):
-    if not gemini_key:
-        return None
-    for ver, model in GEMINI_MODELS:
-        try:
-            r = requests.post(
-                f"https://generativelanguage.googleapis.com/{ver}/models/{model}:generateContent?key={gemini_key}",
-                json={"contents": [{"parts": [{"text": prompt}]}]},
-                timeout=timeout,
-            )
-            if r.status_code == 200:
-                text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-                return _parse_ai_json(text)
-            if r.status_code == 429 and _gemini_credits_depleted(r):
-                print("    ⚠️ Gemini: 무료 티어인데 '선불 크레딧 소진' 오류 — 실제 사용량 문제가 아니라 Google 프로젝트 설정/동기화 버그일 수 있음")
-                print("       → AI Studio(https://ai.studio)에서 새 프로젝트 + API 키 생성 후 GEMINI_API_KEY 교체")
-                return None
-            print(f"    ⚠️ Gemini/{model}: HTTP {r.status_code} — {_ai_error_detail(r)}")
-        except Exception as e:
-            print(f"    ⚠️ Gemini/{model}: {e}")
-    return None
 
 
 def call_groq(prompt, groq_key, max_tokens=3000, timeout=60, retries=3):
@@ -144,18 +111,11 @@ def call_groq(prompt, groq_key, max_tokens=3000, timeout=60, retries=3):
     return None
 
 
-def call_ai(prompt, gemini_key, groq_key, max_tokens=3000, timeout=60, prefer="groq"):
-    """AI 호출. prefer='gemini'면 요약용(빠른 TPM), 'groq'면 선별용."""
-    order = ("gemini", "groq") if prefer == "gemini" else ("groq", "gemini")
-    for name in order:
-        if name == "gemini":
-            result = call_gemini(prompt, gemini_key, timeout=timeout)
-            if result:
-                return result, "Gemini"
-        else:
-            result = call_groq(prompt, groq_key, max_tokens=max_tokens, timeout=timeout)
-            if result:
-                return result, "Groq"
+def call_ai(prompt, groq_key, max_tokens=3000, timeout=60):
+    """AI 호출 (Groq 전용). (결과, 제공자) 반환."""
+    result = call_groq(prompt, groq_key, max_tokens=max_tokens, timeout=timeout)
+    if result:
+        return result, "Groq"
     return None, None
 
 
@@ -464,7 +424,6 @@ def get_trending_news():
         return [{**n, "category": n["cat"]} for n in raw_news]
 
     # AI로 주요 이슈 선별
-    gemini_key = os.environ.get("GEMINI_API_KEY", "")
     groq_key   = os.environ.get("GROQ_API_KEY", "")
     news_text  = "\n".join([f"{i+1}. [{n['cat']}][{n['pub']}] {n['title']} / {n['desc'][:60]} / {n['url']}"
                             for i, n in enumerate(raw_news)])
@@ -475,7 +434,7 @@ def get_trending_news():
 각 카테고리(정치/경제/사회/국제)에서 골고루 선택하고 JSON만 응답:
 [{{"title":"","desc":"한줄요약30자이내","url":"","pub":"","category":"정치 또는 경제 또는 사회 또는 국제"}}]"""
 
-    result, provider = call_ai(prompt, gemini_key, groq_key, max_tokens=800, timeout=30)
+    result, provider = call_ai(prompt, groq_key, max_tokens=800, timeout=30)
     if result:
         print(f"    → {provider} 선별: {len(result)}개")
         return result
@@ -559,7 +518,6 @@ def get_security_news():
         return [{**n, "category": "안보/전쟁"} for n in raw_news]
 
     # AI 선별
-    gemini_key = os.environ.get("GEMINI_API_KEY", "")
     groq_key   = os.environ.get("GROQ_API_KEY", "")
     news_text  = "\n".join([f"{i+1}. [{n['pub']}] {n['title']} / {n['desc'][:60]} / {n['url']}"
                             for i, n in enumerate(raw_news)])
@@ -573,7 +531,7 @@ def get_security_news():
 [{{"title":"","desc":"한줄요약","url":"","pub":"","category":"북한 또는 전쟁분쟁 또는 경제안보"}}]
 해당없으면 []"""
 
-    result, provider = call_ai(prompt, gemini_key, groq_key, max_tokens=1000, timeout=30)
+    result, provider = call_ai(prompt, groq_key, max_tokens=1000, timeout=30)
     if result:
         print(f"    → {provider} 선별: {len(result)}개")
         return result
@@ -586,7 +544,6 @@ def summarize_each(editorials):
     if not editorials:
         return {}
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "")
     groq_key   = os.environ.get("GROQ_API_KEY", "")
 
     summaries = {}
@@ -601,7 +558,7 @@ def summarize_each(editorials):
 
 반드시 한국어로만 작성하세요."""
 
-        result, provider = call_ai(prompt, gemini_key, groq_key, max_tokens=2500, timeout=60, prefer="gemini")
+        result, provider = call_ai(prompt, groq_key, max_tokens=2500, timeout=60)
 
         if isinstance(result, list) and result:
             result = result[0]
@@ -623,7 +580,6 @@ def summarize_news_items(news_list, label="뉴스"):
     if not news_list:
         return {}
 
-    gemini_key = os.environ.get("GEMINI_API_KEY", "")
     groq_key   = os.environ.get("GROQ_API_KEY", "")
     summaries = {}
 
@@ -643,7 +599,7 @@ JSON 객체 하나만 출력 (다른 텍스트 없이):
 
 반드시 한국어로만 작성하세요."""
 
-        result, provider = call_ai(prompt, gemini_key, groq_key, max_tokens=1200, timeout=45, prefer="gemini")
+        result, provider = call_ai(prompt, groq_key, max_tokens=1200, timeout=45)
 
         if isinstance(result, list) and result:
             result = result[0]
@@ -799,7 +755,7 @@ def build_article_pages(articles, edition, start):
         <div class="url">{source_url}</div>
       </div>
     </article>
-    <div class="footer">GitHub Actions + Gemini/Groq AI 자동 생성 | {generated_at}</div>
+    <div class="footer">GitHub Actions + Groq AI 자동 생성 | {generated_at}</div>
   </main>
 </body>
 </html>"""
@@ -979,7 +935,7 @@ def build_email(editorials, sisain, security_news, trending_news, summaries, edi
   </div>
 
   <p style="color:#bbb;font-size:11px;text-align:center;">
-    GitHub Actions + Gemini/Groq AI 자동 생성 | {datetime.now(KST).strftime('%Y-%m-%d %H:%M KST')}
+    GitHub Actions + Groq AI 자동 생성 | {datetime.now(KST).strftime('%Y-%m-%d %H:%M KST')}
   </p>
 </body></html>"""
 
